@@ -25,6 +25,45 @@ export function findCustomer(customers, name) {
   return customers.find((c) => customerKey(c.name) === key) ?? null;
 }
 
+// Untuk kemiripan: tanpa spasi dan tanda baca, dan tanpa awalan badan usaha (hasil baca gambar sering menempelkan
+// "PT" ke nama atau salah membaca spasinya).
+const looseKey = (name) => customerKey(name).replace(/[^A-Z0-9]/g, "").replace(/^(PT|CV|UD|TB|TOKO)/, "");
+
+function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** Pelanggan yang namanya paling mirip (skor 0–1, 1 = sama), urut dari yang paling mirip. */
+export function suggestCustomers(customers, name, limit = 5) {
+  const key = looseKey(name);
+  return customers
+    .map((customer) => {
+      const other = looseKey(customer.name);
+      let score = 1 - editDistance(key, other) / Math.max(1, key.length, other.length);
+      // Nama di invoice yang merupakan awal nama di data pelanggan ("ABC FOAM" ↔ "ABC FOAM INDONESIA"): disarankan,
+      // tapi tidak cukup untuk dipilih otomatis
+      if (key.length >= 5 && other.startsWith(key)) score = Math.max(score, 0.85);
+      return { customer, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+/** Pelanggan yang boleh dipilih otomatis: sangat mirip (≥ 0,9) dan jelas lebih mirip dari pelanggan lain. */
+export function autoCustomer(customers, name) {
+  const [first, ...rest] = suggestCustomers(customers, name, customers.length);
+  // Pesaing terdekat: pelanggan lain dengan NPWP berbeda (nama ganda dengan NPWP sama bukan pesaing)
+  const second = rest.find((r) => r.customer.npwp !== first?.customer.npwp);
+  if (!first || first.score < 0.9 || (second && first.score - second.score < 0.1)) return null;
+  return first;
+}
+
 /**
  * Tentukan dari angka PPN di invoice apakah harga barang belum atau sudah termasuk PPN.
  * Belum termasuk: PPN = 12% × 11/12 × dasar = 11% × dasar.
@@ -305,7 +344,14 @@ export function computeFaktur(invoice, master, settings = {}) {
   }
 
   // 7. Data master: pembeli, kode barang, satuan
-  const customer = findCustomer(master.customers ?? [], invoice.buyerName);
+  let customer = findCustomer(master.customers ?? [], invoice.buyerName);
+  if (!customer) {
+    const auto = autoCustomer(master.customers ?? [], invoice.buyerName);
+    if (auto) {
+      customer = auto.customer;
+      check("warn", `Pembeli "${invoice.buyerName}" dicocokkan otomatis dengan "${customer.name.trim()}" (mirip ${Math.round(auto.score * 100)}%), pastikan benar`, { header: "buyer" });
+    }
+  }
   if (!customer) check("error", `Pembeli "${invoice.buyerName}" belum ada di data master`, { header: "buyer" });
   else {
     if (!/^\d{16}$/.test(customer.npwp)) check("error", "NPWP pembeli di data master harus 16 digit");

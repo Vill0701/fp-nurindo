@@ -64,7 +64,7 @@ export function parseHeader(lines) {
   const addressLabel = /^\W*A[l1I]amat\b\.?\s*:?/i;
   const buyerIndex = text.findIndex((l) => buyerLabel.test(l));
   const addressIndex = text.findIndex((l) => addressLabel.test(l));
-  const buyerName = buyerIndex >= 0 ? afterLabel(text[buyerIndex], buyerLabel) : "";
+  const buyerName = buyerIndex >= 0 ? afterLabel(text[buyerIndex], buyerLabel).replace(/!/g, "I") : "";
   const address = [];
   if (addressIndex >= 0) {
     address.push(afterLabel(text[addressIndex], addressLabel));

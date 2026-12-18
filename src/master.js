@@ -168,9 +168,15 @@ export function parseCustomerRows(rows) {
   const customers = [];
   const errors = [];
   let started = false;
+  let nameColumn = -1; // kolom berjudul "NAMA …": kalau ada, hanya kolom itu yang jadi nama (kolom lain, mis. ALAMAT, tidak)
   rows.forEach((row, i) => {
     const cells = filled(row);
     if (!cells.length) return;
+    const titled = row.findIndex((c) => /^\s*NAMA\b/i.test(String(c ?? "")));
+    if (!started && titled >= 0) {
+      nameColumn = titled;
+      return;
+    }
     let npwp = null;
     let nitku = null;
     const names = [];
@@ -186,8 +192,9 @@ export function parseCustomerRows(rows) {
       return;
     }
     started = true;
-    if (!names.length) return errors.push(`Baris ${i + 1}: nama pelanggan kosong`);
-    customers.push({ name: names.join(" "), npwp, nitku: nitku ?? npwp + "000000" });
+    const name = (nameColumn >= 0 && String(row[nameColumn] ?? "").trim()) || names.join(" ");
+    if (!name) return errors.push(`Baris ${i + 1}: nama pelanggan kosong`);
+    customers.push({ name, npwp, nitku: nitku ?? npwp + "000000" });
   });
   return { customers, errors };
 }

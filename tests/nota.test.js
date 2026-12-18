@@ -38,6 +38,10 @@ test("cleanName membetulkan salah baca huruf X dan merapikan spasi", () => {
   assert.equal(cleanName("BEHEL 12 MM BAP SN!"), "BEHEL 12 MM BAP SNI");
 });
 
+test("parseHeader: tanda seru di nama pembeli dibaca sebagai I", () => {
+  assert.equal(parseHeader(["Pelang PT EKA CONTOH MANDIR!"]).buyerName, "PT EKA CONTOH MANDIRI");
+});
+
 test("parseHeader: pelanggan, alamat, nomor, dan tanggal faktur", () => {
   const header = parseHeader([
     "Pelang PT. CONTOH ANUGRAH CEMERLANG          Mo Faktur : 00004705",
