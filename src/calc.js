@@ -146,6 +146,7 @@ export function computeFaktur(invoice, master, settings = {}) {
   const tolerance = Math.max(1, Math.ceil(kept.length / 2)) * 100; // sen
 
   for (const w of invoice.warnings) check("warn", w);
+  for (const e of invoice.errors ?? []) check("error", e, { summary: "ppn" });
   for (const note of invoice.notes ?? []) check("info", note);
   for (const l of all) if (removed.has(l.pos)) check("info", `${lineLabel(l)} dihapus dari faktur atas pilihanmu`);
   for (const l of kept) {
@@ -153,7 +154,7 @@ export function computeFaktur(invoice, master, settings = {}) {
     if (unusable(l)) {
       const what = unread(l) ? "tidak terbaca lengkap" : "tidak bisa masuk faktur";
       check("error", `${lineLabel(l)} ${what} (${why || "Qty, @Harga, atau Total Harga tidak terbaca"}). Kalau ini bukan barang, hapus baris ini.`, { lines: l.pos - 1 });
-    } else if (why) check("warn", `${lineLabel(l)}: ${why}`, { lines: l.pos - 1 });
+    } else if (why) check("error", `${lineLabel(l)}: ${why}`, { lines: l.pos - 1 }); // angka hasil OCR yang tidak cocok tidak boleh masuk XML
   }
 
   // 1. Semua halaman ada
