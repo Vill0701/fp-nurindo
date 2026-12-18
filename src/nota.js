@@ -98,11 +98,7 @@ export function buildInvoice({ header, rows, summary, marks = [] }) {
     if (r.box) allMarks.push({ kind: "line", label: String(lines.length), ...r.box }); // nomor tanda = urutan baris
   }
   const s = Object.fromEntries(["subTotal", "dpp", "ppn", "total"].map((k) => [k, parseRupiah(summary?.[k])]));
-  if (s.subTotal == null || s.ppn == null || s.total == null) errors.push("Sub Total, PPN, atau Grand Total tidak terbaca");
-  else {
-    if (s.subTotal !== s.total) errors.push(`Sub Total (${id(s.subTotal)}) tidak sama dengan Grand Total (${id(s.total)})`);
-    if (s.dpp !== s.subTotal - s.ppn) errors.push(`DPP di invoice (${s.dpp == null ? "tidak terbaca" : id(s.dpp)}) tidak sama dengan Sub Total − PPN (${id(s.subTotal - s.ppn)})`);
-  }
+  errors.push(...summaryErrors(s));
   return {
     number: header.number ?? "",
     date: header.date ?? null,
@@ -116,6 +112,15 @@ export function buildInvoice({ header, rows, summary, marks = [] }) {
     notes: [],
     marks: allMarks,
   };
+}
+
+/** Angka ringkasan yang tidak cocok satu sama lain (null = tidak terbaca). */
+function summaryErrors(s) {
+  if (s.subTotal == null || s.ppn == null || s.total == null) return ["Sub Total, PPN, atau Grand Total tidak terbaca"];
+  const errors = [];
+  if (s.subTotal !== s.total) errors.push(`Sub Total (${id(s.subTotal)}) tidak sama dengan Grand Total (${id(s.total)})`);
+  if (s.dpp !== s.subTotal - s.ppn) errors.push(`DPP di invoice (${s.dpp == null ? "tidak terbaca" : id(s.dpp)}) tidak sama dengan Sub Total − PPN (${id(s.subTotal - s.ppn)})`);
+  return errors;
 }
 
 /** Baris faktur dengan urutan kunci tetap dan catatan masalahnya dihitung ulang. */
@@ -144,7 +149,12 @@ export function applyEdits(invoice, edits = {}) {
     lines.push(withIssues({ no: lines.length + 1, code: "", name: cleanName(a.name), qty: a.qty ?? null, unit: "PCS", price: a.price ?? null, disc: "", total: a.total ?? null, added: true }));
   }
   const header = Object.fromEntries(["number", "date", "buyerName"].filter((k) => edits[k] != null).map((k) => [k, edits[k]]));
-  return { ...invoice, ...header, lines, summary: { ...invoice.summary, ...(edits.summary ?? {}) } };
+  if (!edits.summary) return { ...invoice, ...header, lines };
+  // Ringkasan yang dibetulkan dicek ulang; angka 0 dari buildInvoice berarti tidak terbaca kalau belum dibetulkan
+  const summary = { ...invoice.summary, ...edits.summary };
+  const unreadKeys = (invoice.errors ?? []).some((e) => e.includes("tidak terbaca")) ? ["subTotal", "ppn", "total", "dpp"] : [];
+  const s = Object.fromEntries(["subTotal", "dpp", "ppn", "total"].map((k) => [k, k in edits.summary ? edits.summary[k] : unreadKeys.includes(k) && !summary[k] ? null : summary[k]]));
+  return { ...invoice, ...header, lines, summary, errors: summaryErrors(s) };
 }
 
 /** Invoice dengan No Faktur sama (gambar yang dikirim dua kali): yang pertama dipakai. */

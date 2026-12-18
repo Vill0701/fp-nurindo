@@ -160,3 +160,10 @@ test("chooseHeader: No Faktur dan tanggal dari pengenal angka, beda dengan Tesse
     warnings: ["No Faktur terbaca 00017698 (pembacaan lain: 42327696), cocokkan dengan gambar"],
   });
 });
+
+test("applyEdits: ringkasan yang dibetulkan dicek ulang", () => {
+  const bad = buildInvoice({ header, rows, summary: { ...summary, total: "Rp 1.04.000" } });
+  assert.equal(bad.errors.length, 1);
+  assert.deepEqual(applyEdits(bad, { summary: { total: 1044000 } }).errors, []);
+  assert.match(applyEdits(bad, { summary: { total: 1044000, dpp: 940000 } }).errors[0], /DPP di invoice/);
+});

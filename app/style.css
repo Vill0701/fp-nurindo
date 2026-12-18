@@ -445,3 +445,16 @@ body.dragging::after {
 .read-table tr.removed .line-no { background: var(--muted); }
 .read-table .removed-tag { display: inline-block; margin-left: 6px; text-decoration: none; font-style: italic; }
 .export-bar button { white-space: nowrap; }
+
+/* ---------- gambar invoice dan formulir Betulkan ---------- */
+.pdf-page img { display: block; width: 100%; height: auto; }
+.suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.edit-box { max-width: 900px; }
+.edit-form { display: flex; flex-direction: column; gap: 10px; }
+.edit-head, .edit-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.edit-lines { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+.edit-line { display: grid; grid-template-columns: 2.4em minmax(12em, 1fr) 5em 8em 9em; gap: 4px; align-items: center; min-width: 560px; }
+.edit-line.head { font-size: 0.8em; color: var(--muted); }
+.edit-line input { min-width: 0; width: 100%; }
+.edit-form input.num { text-align: right; font-variant-numeric: tabular-nums; }
+.edit-form > button.small { align-self: flex-start; }

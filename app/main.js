@@ -1,17 +1,20 @@
 // Tampilan aplikasi: buka data master (PIN), baca PDF invoice, cek & lengkapi, lalu buat XML Coretax.
 // Semua teks dari PDF dan data master dimasukkan sebagai teks biasa (bukan HTML).
 import * as pdfjs from "../vendor/pdfjs/pdf.min.js";
-import { computeFaktur, customerKey } from "../src/calc.js";
+import { computeFaktur, customerKey, suggestCustomers } from "../src/calc.js";
 import { compareCoretax, readCoretaxFakturs } from "../src/coretax-pdf.js";
 import { rowsFromText } from "../src/csv.js";
 import * as M from "../src/master.js";
-import { parseInvoices } from "../src/nota.js";
+import { applyEdits, dedupeByNumber, parseRupiah } from "../src/nota.js";
 import { extractPages } from "../src/pdf-text.js";
+import { readInvoiceImage } from "../src/read-image.js";
 import { normalizeUnit, TRX_CODES, UNIT_NAMES } from "../src/satuan.js";
 import { fold, guessQuery, searchCodes, words } from "../src/search.js";
 import { readXlsxRows } from "../src/xlsx.js";
+import { DIGIT_TEMPLATES } from "../src/templat-angka.js";
 import { VERSION } from "../src/version.js";
 import { buildXml, verifyXml } from "../src/xml.js";
+import { fileToGray, getRecognize } from "./ocr.js";
 import { GitHubStore, MemoryStore } from "./storage.js";
 import { seal, unseal, WrongPinError } from "./vault.js";
 
@@ -174,7 +177,7 @@ function start() {
   else showSetup();
 }
 
-/** PDF bisa diseret dari folder lalu dilepas di mana saja di jendela aplikasi (setelah data master terbuka). */
+/** Gambar invoice (dan PDF faktur Coretax) bisa diseret dari folder lalu dilepas di mana saja di jendela aplikasi (setelah data master terbuka). */
 function listenForDrops() {
   let depth = 0;
   const hasFiles = (e) => Boolean(state.master) && [...(e.dataTransfer?.types ?? [])].includes("Files");
@@ -193,10 +196,10 @@ function listenForDrops() {
     if (!hasFiles(e)) return;
     e.preventDefault();
     stop();
-    const files = [...e.dataTransfer.files].filter((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
-    if (!files.length) return toast("Yang bisa dilepas di sini hanya file PDF.", "error");
+    const files = [...e.dataTransfer.files].filter((f) => isImage(f) || isPdf(f));
+    if (!files.length) return toast("Yang bisa dilepas di sini hanya gambar invoice (JPEG/PNG) atau PDF faktur Coretax.", "error");
     if (state.view !== "main") go("main");
-    addPdfs(files);
+    addFiles(files);
   });
 }
 
@@ -436,7 +439,8 @@ function computeAll() {
   const settings = computeSettings();
   const exported = M.exportStatus(state.master.history, state.invoices.map((i) => i.number), state.lastExport);
   state.fakturs = state.invoices.map((invoice) => {
-    const f = computeFaktur(invoice, state.master, settings);
+    // Isian yang dibetulkan pengguna dipakai di atas hasil baca gambar
+    const f = computeFaktur(applyEdits(invoice, invoice.edits), state.master, settings);
     const status = exported[invoice.number];
     if (status) {
       // Invoice yang sudah pernah dibuatkan XML tidak boleh ikut XML baru tanpa dipilih dulu: faktur bisa terbit dua kali.
@@ -546,16 +550,16 @@ function mainView() {
       { class: "upload" },
       h("input", {
         type: "file",
-        accept: "application/pdf,.pdf",
+        accept: "image/*,.jpg,.jpeg,.png,application/pdf,.pdf",
         multiple: true,
         onchange: (e) => {
           const files = [...e.target.files];
           e.target.value = "";
-          addPdfs(files);
+          addFiles(files);
         },
       }),
-      h("strong", {}, "Pilih PDF invoice"),
-      h("span", {}, "Bisa beberapa file sekaligus. PDF dibaca di perangkat ini saja, tidak di-upload ke mana pun."),
+      h("strong", {}, "Pilih gambar invoice"),
+      h("span", {}, "Foto atau screenshot invoice (JPEG/PNG), bisa beberapa sekaligus. Gambar dibaca di perangkat ini saja, tidak di-upload ke mana pun."),
       h("span", {}, "Faktur pajak yang sudah terbit di Coretax juga bisa dipilih di sini, untuk dicocokkan dengan invoicenya."),
     ),
     state.coretax.length > 0 && coretaxPanel(),
@@ -569,41 +573,68 @@ function mainView() {
   );
 }
 
-async function addPdfs(files) {
-  for (const file of files) {
-    busy(`Membaca ${file.name}…`);
+const isPdf = (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+const isImage = (f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|bmp)$/i.test(f.name);
+
+/** Gambar dibaca sebagai invoice; PDF hanya untuk faktur pajak Coretax yang dicocokkan dengan invoice. */
+async function addFiles(files) {
+  const images = files.filter(isImage);
+  for (const file of files.filter(isPdf)) await addCoretaxPdf(file);
+  const fresh = [];
+  if (images.length) {
+    let recognize = null;
     try {
-      // Isi PDF disimpan (di memori saja) untuk tombol Lihat PDF. PDF.js mengambil alih data yang diberikan
-      // kepadanya, jadi yang dibaca adalah salinannya.
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const pages = await extractPages(pdfjs, bytes.slice(), { disableFontFace: true });
-      // PDF faktur pajak dari Coretax: bukan invoice, tapi untuk dicocokkan dengan invoice atau Riwayat
-      const issued = readCoretaxFakturs(pages);
-      if (issued.length) {
-        for (const faktur of issued) {
-          state.coretax = state.coretax.filter((c) => c.faktur.ref !== faktur.ref);
-          state.coretax.push({ file: file.name, faktur });
-        }
-        continue;
-      }
-      const { invoices, warnings } = parseInvoices(pages);
-      if (!invoices.length) toast(`${file.name}: tidak ada invoice yang terbaca`, "error");
-      for (const invoice of invoices) {
-        if (state.invoices.some((x) => x.number === invoice.number)) {
-          toast(`${invoice.number} sudah ada di daftar`);
+      busy("Menyiapkan pembaca gambar…");
+      recognize = await getRecognize();
+    } catch (err) {
+      toast(`Pembaca gambar gagal dimuat (${err.message}). Coba muat ulang halaman.`, "error");
+    }
+    for (const [i, file] of (recognize ? images : []).entries()) {
+      const label = `Membaca gambar ${i + 1}/${images.length}`;
+      busy(`${label}…`);
+      try {
+        const img = await fileToGray(file);
+        const invoice = await readInvoiceImage(img, recognize, {
+          templates: DIGIT_TEMPLATES,
+          onProgress: (p) => busy(`${label}… ${Math.round(p * 100)}%`),
+        });
+        if (!invoice.lines.length && !invoice.number) {
+          toast(`${file.name}: tidak terbaca sebagai invoice`, "error");
           continue;
         }
-        invoice.warnings.push(...warnings);
-        invoice.source = { name: file.name, bytes };
-        state.invoices.push(invoice);
+        invoice.source = { file, url: URL.createObjectURL(file), width: img.width, height: img.height };
+        fresh.push(invoice);
+      } catch (err) {
+        toast(`${file.name}: gagal dibaca (${err.message})`, "error");
       }
-    } catch (err) {
-      toast(`${file.name}: gagal dibaca (${err.message})`, "error");
     }
   }
+  // Gambar yang sama terkirim dua kali (No Faktur sama): dipakai satu
+  const { kept, duplicates } = dedupeByNumber([...state.invoices, ...fresh]);
+  for (const d of duplicates) {
+    toast(`${d.number} (${d.source.file.name}) sama dengan gambar lain, dipakai satu`);
+    URL.revokeObjectURL(d.source.url);
+  }
+  state.invoices = kept;
   busy();
   state.invoices.sort((a, b) => a.number.localeCompare(b.number));
   render();
+}
+
+async function addCoretaxPdf(file) {
+  busy(`Membaca ${file.name}…`);
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const pages = await extractPages(pdfjs, bytes, { disableFontFace: true });
+    const issued = readCoretaxFakturs(pages);
+    if (!issued.length) toast(`${file.name}: bukan PDF faktur pajak Coretax. Invoice dipilih sebagai gambar (JPEG/PNG).`, "error");
+    for (const faktur of issued) {
+      state.coretax = state.coretax.filter((c) => c.faktur.ref !== faktur.ref);
+      state.coretax.push({ file: file.name, faktur });
+    }
+  } catch (err) {
+    toast(`${file.name}: gagal dibaca (${err.message})`, "error");
+  }
 }
 
 /** [level, label] status faktur seperti di kartu invoice. */
@@ -712,8 +743,9 @@ function invoiceCard(invoice, f) {
     h(
       "div",
       { class: "card-tools" },
-      h("button", { type: "button", class: "secondary small", onclick: () => openPdfView(invoice, f) }, "Lihat PDF"),
-      h("small", { class: "muted" }, `${invoice.source?.name ?? ""}${invoice.pdfPages?.length ? ` · hal. ${invoice.pdfPages.join(", ")}` : ""}`),
+      h("button", { type: "button", class: "secondary small", onclick: () => openImageView(invoice, f) }, "Lihat gambar"),
+      h("button", { type: "button", class: "secondary small", onclick: () => openEditForm(invoice) }, "Betulkan"),
+      h("small", { class: "muted" }, `${invoice.source?.file.name ?? ""}${edited(invoice) ? " · ada isian yang dibetulkan" : ""}`),
     ),
     buyerBlock(invoice, f),
     details(`checks:${f.number}`, errors + warnings > 0, `Pemeriksaan (${f.checks.length})`,
@@ -840,7 +872,8 @@ function buyerBlock(invoice, f) {
         render();
       },
     },
-    h("p", {}, "Pembeli ", h("strong", {}, invoice.buyerName), " belum ada di data master."),
+    h("p", {}, "Pembeli ", h("strong", {}, invoice.buyerName || "(tidak terbaca)"), " belum ada di data master."),
+    suggestionButtons(invoice),
     h(
       "div",
       { class: "row" },
@@ -863,6 +896,20 @@ function buyerBlock(invoice, f) {
     h("p", { class: "error", hidden: true }),
   );
   return form;
+}
+
+/** Pelanggan dengan nama mirip (salah baca OCR atau penulisan beda): satu klik untuk memakainya. */
+function suggestionButtons(invoice) {
+  if (!invoice.buyerName) return null;
+  const close = suggestCustomers(state.master.customers, invoice.buyerName, 3).filter((x) => x.score >= 0.5);
+  if (!close.length) return null;
+  return h(
+    "div",
+    { class: "suggest" },
+    h("small", { class: "muted" }, "Mirip dengan pelanggan di data master:"),
+    close.map(({ customer }) =>
+      h("button", { type: "button", class: "secondary small", onclick: () => useExistingCustomer(invoice.buyerName, customer.name) }, `Pakai ${customer.name}`)),
+  );
 }
 
 function useExistingCustomer(invoiceName, existingName) {
@@ -930,7 +977,7 @@ function lineRow(invoice, f, line) {
   );
 }
 
-// ---------- lihat PDF invoice ----------
+// ---------- lihat gambar invoice ----------
 
 /** "2026-10-30" → "30 Okt 2026", seperti tertulis di invoice. */
 function shortDate(iso) {
@@ -940,12 +987,20 @@ function shortDate(iso) {
 }
 
 /**
- * Halaman PDF asli di samping yang dibaca aplikasi. Bagian yang dibaca diberi tanda kuning dan baris barang
- * bernomor, jadi baris di PDF yang tidak bertanda kelihatan tidak terbaca.
+ * Gambar invoice asli di samping yang dibaca aplikasi. Bagian yang dibaca diberi tanda kuning dan baris barang
+ * bernomor, jadi baris di gambar yang tidak bertanda kelihatan tidak terbaca.
  */
-function openPdfView(invoice, f) {
-  if (!invoice.source) return toast("PDF invoice ini tidak tersedia. Pilih ulang PDF-nya.", "error");
-  const pages = h("div", { class: "pdf-pages" }, h("p", { class: "muted" }, "Memuat PDF…"));
+function openImageView(invoice, f) {
+  if (!invoice.source) return toast("Gambar invoice ini tidak tersedia. Pilih ulang gambarnya.", "error");
+  const removed = new Set(invoice.removed ?? []);
+  const size = { width: invoice.source.width, height: invoice.source.height };
+  const page = h(
+    "div",
+    { class: "pdf-page" },
+    h("img", { src: invoice.source.url, alt: `Gambar invoice ${invoice.number}` }),
+    (invoice.marks ?? []).map((m) => markEl({ ...m, bad: isBad(m, f.flags), removed: m.kind === "line" && removed.has(Number(m.label)) }, size)),
+  );
+  const pages = h("div", { class: "pdf-pages" }, page);
   const zoom = h("button", {
     type: "button",
     class: "secondary small",
@@ -963,23 +1018,23 @@ function openPdfView(invoice, f) {
   };
   const dialog = h(
     "div",
-    { class: "dialog pdf-view", role: "dialog", "aria-modal": "true", "aria-label": `PDF invoice ${invoice.number}`, onclick: (e) => e.target === dialog && close() },
+    { class: "dialog pdf-view", role: "dialog", "aria-modal": "true", "aria-label": `Gambar invoice ${invoice.number}`, onclick: (e) => e.target === dialog && close() },
     h(
       "div",
       { class: "dialog-box" },
       h(
         "header",
         {},
-        h("div", {}, h("strong", {}, `Invoice ${invoice.number}`), h("small", {}, `${invoice.source.name} · hal. ${invoice.pdfPages.join(", ")}`)),
+        h("div", {}, h("strong", {}, `Invoice ${invoice.number}`), h("small", {}, invoice.source.file.name)),
+        h("button", { type: "button", class: "secondary small", onclick: () => { close(); openEditForm(invoice); } }, "Betulkan"),
         zoom,
         h("button", { type: "button", class: "icon", "aria-label": "Tutup", onclick: close }, "✕"),
       ),
-      h("div", { class: "pdf-body" }, pages, readPanel(invoice, f)),
+      h("div", { class: "pdf-body" }, pages, readPanel(applyEdits(invoice, invoice.edits), f)),
     ),
   );
   addEventListener("keydown", onKey);
   document.body.append(dialog);
-  renderPdfPages(invoice, pages, f.flags).catch((err) => pages.replaceChildren(h("p", { class: "error" }, `PDF gagal ditampilkan: ${err.message}`)));
 }
 
 /** Apakah bagian yang ditandai ini bermasalah menurut pemeriksaan (baris barang, ringkasan, atau kop). */
@@ -988,69 +1043,43 @@ function isBad(m, flags) {
   return flags[m.kind]?.includes(m.key) ?? false;
 }
 
-async function renderPdfPages(invoice, box, flags) {
-  // Huruf digambar sebagai garis (disableFontFace), karena aturan keamanan aplikasi tidak mengizinkan font dari luar file.
-  const task = pdfjs.getDocument({ data: invoice.source.bytes.slice(), isEvalSupported: false, disableFontFace: true, verbosity: 0 });
-  try {
-    const doc = await task.promise;
-    const width = Math.max(320, box.clientWidth);
-    const out = [];
-    for (const number of invoice.pdfPages) {
-      const page = await doc.getPage(number);
-      const base = page.getViewport({ scale: 1 }); // sudah diputar seperti tampilan invoice
-      // Digambar lebih besar dari lebar layar supaya tetap tajam saat diperbesar 2×
-      const viewport = page.getViewport({ scale: (width / base.width) * Math.min(4, 2 * (devicePixelRatio || 1)) });
-      const canvas = h("canvas", { width: Math.ceil(viewport.width), height: Math.ceil(viewport.height), role: "img", "aria-label": `Halaman ${number}` });
-      await page.render({ canvas, viewport }).promise;
-      const removed = new Set(invoice.removed ?? []);
-      out.push(h("div", { class: "pdf-page" }, canvas, (invoice.marks ?? []).filter((m) => m.page === number).map((m) =>
-        markEl({ ...m, bad: isBad(m, flags), removed: m.kind === "line" && removed.has(Number(m.label)) }, base))));
-    }
-    box.replaceChildren(...out);
-  } finally {
-    await task.destroy();
-  }
-}
-
-/** Tanda di atas halaman, dalam persen ukuran halaman supaya ikut membesar saat diperbesar. */
-function markEl(m, base) {
-  const pad = 1.5; // pt
+/** Tanda di atas gambar, dalam persen ukuran gambar supaya ikut membesar saat diperbesar. */
+function markEl(m, size) {
+  const pad = 2; // piksel gambar
   const el = h("div", { class: `pdf-mark${m.removed ? " removed" : m.bad ? " bad" : ""}` }, m.label && h("span", {}, m.label));
   Object.assign(el.style, {
-    left: `${((m.x0 - pad) / base.width) * 100}%`,
-    top: `${((m.top - pad / 2) / base.height) * 100}%`,
-    width: `${((m.x1 - m.x0 + 2 * pad) / base.width) * 100}%`,
-    height: `${((m.bottom - m.top + pad) / base.height) * 100}%`,
+    left: `${((m.x0 - pad) / size.width) * 100}%`,
+    top: `${((m.top - pad) / size.height) * 100}%`,
+    width: `${((m.x1 - m.x0 + 2 * pad) / size.width) * 100}%`,
+    height: `${((m.bottom - m.top + 2 * pad) / size.height) * 100}%`,
   });
   return el;
 }
 
-/** Teks dan angka persis seperti yang dibaca dari PDF, disusun seperti invoice supaya mudah dibandingkan. */
+/** Teks dan angka yang dibaca dari gambar (dengan isian yang dibetulkan), disusun seperti invoice supaya mudah dibandingkan. */
 function readPanel(invoice, f) {
   const s = invoice.summary ?? {};
-  const n = (v) => (v == null ? "–" : v.toLocaleString("en-US", { maximumFractionDigits: 4 })); // seperti di invoice: 2,100,000
-  const printed = invoice.pages.length ? `${invoice.pages.map((p) => p.index).join(", ")} dari ${invoice.pages[0].of}` : "tidak terbaca";
-  const summaryRows = [["Sub Total", "subTotal"], ["Discount", "discount"], ["PPN", "ppn"], ["Biaya Kirim", "shipping"], ["Total", "total"]];
+  const n = (v) => (v == null ? "–" : v.toLocaleString("id-ID", { maximumFractionDigits: 4 })); // seperti di invoice: 2.100.000
+  const summaryRows = [["Sub Total", "subTotal"], ["DPP", "dpp"], ["PPN", "ppn"], ["Grand Total", "total"]];
+  const editedSummary = new Set(Object.keys(invoice.edits?.summary ?? {}));
   const flags = f.flags;
   const bad = (group, key) => (flags[group].includes(key) ? "bad" : null);
   const flagged = flags.lines.length + flags.summary.length + flags.header.length > 0;
   const removed = new Set(invoice.removed ?? []);
+  const tag = (text) => h("small", { class: "removed-tag" }, text);
   return h(
     "section",
     { class: "pdf-read" },
     h("h3", {}, "Yang dibaca aplikasi"),
-    h("p", { class: "muted" }, "Bagian PDF yang dibaca diberi tanda kuning; nomor baris barang sama dengan tabel di bawah. Kalau ada baris di PDF yang tidak bertanda, baris itu tidak terbaca."),
+    h("p", { class: "muted" }, "Bagian gambar yang dibaca diberi tanda kuning; nomor baris barang sama dengan tabel di bawah. Kalau ada baris di gambar yang tidak bertanda, baris itu tidak terbaca. Angka yang salah dibetulkan lewat tombol Betulkan."),
     flagged && h("p", { class: "bad-note" }, "Tanda merah = bagian yang bermasalah menurut Pemeriksaan di kartu invoice."),
     removed.size > 0 && h("p", { class: "muted" }, "Tanda abu-abu = baris yang dihapus dari faktur."),
     h(
       "dl",
       { class: "read-head" },
-      h("dt", {}, "Nomor"), h("dd", {}, invoice.number),
-      h("dt", {}, "Tgl Faktur"), h("dd", {}, shortDate(invoice.date)),
-      h("dt", {}, "Kepada"), h("dd", { class: bad("header", "buyer") }, invoice.buyerName || "tidak terbaca"),
-      h("dt", {}, "Kontak"), h("dd", {}, invoice.contact || "–"),
-      h("dt", {}, "No Po"), h("dd", {}, invoice.poNumber || "–"),
-      h("dt", {}, "Halaman"), h("dd", {}, printed),
+      h("dt", {}, "No Faktur"), h("dd", { class: bad("header", "number") }, invoice.number || "tidak terbaca"),
+      h("dt", {}, "Tgl Faktur"), h("dd", { class: bad("header", "date") }, shortDate(invoice.date)),
+      h("dt", {}, "Pelanggan"), h("dd", { class: bad("header", "buyer") }, invoice.buyerName || "tidak terbaca"),
       h("dt", {}, "NPWP"),
       h("dd", {}, f.customer ? [h("span", { class: "mono" }, mask(f.customer.npwp)), h("small", {}, " dari data master")] : h("small", {}, "pembeli belum ada di data master")),
     ),
@@ -1060,7 +1089,7 @@ function readPanel(invoice, f) {
       h(
         "table",
         { class: "read-table" },
-        h("thead", {}, h("tr", {}, h("th", {}, "No"), h("th", {}, "Kode Barang"), h("th", {}, "Nama Barang"), ["Qty", "Sat", "@Harga", "Disc", "Total Harga"].map((t) => h("th", { class: "num" }, t)))),
+        h("thead", {}, h("tr", {}, h("th", {}, "No"), h("th", {}, "Nama Barang"), ["Qty", "Harga", "Jumlah"].map((t) => h("th", { class: "num" }, t)))),
         h(
           "tbody",
           {},
@@ -1069,19 +1098,156 @@ function readPanel(invoice, f) {
               "tr",
               { class: removed.has(i + 1) ? "removed" : bad("lines", i) },
               h("td", {}, h("span", { class: "line-no" }, i + 1)),
-              h("td", { class: "mono" }, l.code || "–"),
-              h("td", {}, l.name, removed.has(i + 1) && h("small", { class: "removed-tag" }, "dihapus dari faktur")),
+              h("td", {}, l.name, removed.has(i + 1) && tag("dihapus dari faktur"), l.edited && tag("dibetulkan"), l.added && tag("ditambahkan")),
               h("td", { class: "num" }, n(l.qty)),
-              h("td", { class: "num" }, l.unit || "–"),
               h("td", { class: "num" }, n(l.price)),
-              h("td", { class: "num" }, l.disc || "–"),
               h("td", { class: "num" }, n(l.total)),
             )),
         ),
       ),
     ),
-    h("table", { class: "read-table read-summary" }, h("tbody", {}, summaryRows.map(([label, key]) => h("tr", { class: bad("summary", key) }, h("th", { scope: "row" }, label), h("td", { class: "num" }, n(s[key])))))),
+    h("table", { class: "read-table read-summary" }, h("tbody", {}, summaryRows.map(([label, key]) =>
+      h("tr", { class: bad("summary", key) }, h("th", { scope: "row" }, label, editedSummary.has(key) && tag("dibetulkan")), h("td", { class: "num" }, n(s[key])))))),
   );
+}
+
+// ---------- betulkan hasil baca ----------
+
+const edited = (invoice) => Boolean(invoice.edits && (Object.keys(invoice.edits.lines ?? {}).length || invoice.edits.added?.length || Object.keys(invoice.edits.summary ?? {}).length || invoice.edits.header?.length));
+
+/** Angka di isian: "1.044.000", "1044000", atau "Rp 1.044.000"; kosong = null. */
+function readAmount(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return null;
+  const v = parseRupiah(t);
+  return v == null ? NaN : v;
+}
+
+const amountText = (v) => (v == null ? "" : v.toLocaleString("id-ID", { maximumFractionDigits: 4 }));
+
+/**
+ * Formulir untuk membetulkan yang salah dibaca: No Faktur, tanggal, pelanggan, tiap baris barang, dan ringkasan.
+ * Baris dan ringkasan disimpan sebagai `invoice.edits` (hasil baca asli tetap ada); kop invoice langsung diganti.
+ */
+function openEditForm(invoice) {
+  const shown = applyEdits(invoice, invoice.edits);
+  const input = (name, value, attrs = {}) => h("input", { name, value: value ?? "", autocomplete: "off", ...attrs });
+  const num = (name, value, label) => input(name, amountText(value), { inputmode: "numeric", class: "num", "aria-label": label });
+  const lineFields = (key, l, label) =>
+    h(
+      "div",
+      { class: "edit-line" },
+      h("span", { class: "line-no" }, label),
+      input(`${key}.name`, l.name, { "aria-label": `Nama barang baris ${label}`, placeholder: "Nama barang" }),
+      num(`${key}.qty`, l.qty, `Qty baris ${label}`),
+      num(`${key}.price`, l.price, `Harga baris ${label}`),
+      num(`${key}.total`, l.total, `Jumlah baris ${label}`),
+    );
+  const lines = h("div", { class: "edit-lines" },
+    h("div", { class: "edit-line head" }, h("span", {}, "No"), h("span", {}, "Nama Barang"), h("span", {}, "Qty"), h("span", {}, "Harga"), h("span", {}, "Jumlah")),
+    invoice.lines.map((l, i) => lineFields(`line${i + 1}`, shown.lines[i], String(i + 1))),
+    (invoice.edits?.added ?? []).map((a, j) => lineFields(`added${j}`, a, `+${j + 1}`)),
+  );
+  let addedCount = invoice.edits?.added?.length ?? 0;
+  const close = () => dialog.remove();
+  const form = h(
+    "form",
+    {
+      class: "edit-form",
+      onsubmit: (e) => {
+        e.preventDefault();
+        const d = formData(form);
+        const number = d.number.trim();
+        if (!/^\d+$/.test(number)) return formError(form, "No Faktur harus berupa angka.");
+        if (number !== invoice.number && state.invoices.some((x) => x !== invoice && x.number === number)) return formError(form, `No Faktur ${number} sudah ada di daftar.`);
+        const amounts = {};
+        for (const [k, v] of Object.entries(d)) if (/\.(qty|price|total)$|^summary\./.test(k)) amounts[k] = readAmount(v);
+        const wrong = Object.entries(amounts).find(([, v]) => Number.isNaN(v));
+        if (wrong) return formError(form, `Angka "${d[wrong[0]]}" tidak bisa dibaca. Tulis seperti 1.044.000 atau 1044000.`);
+
+        // Hanya yang berbeda dari hasil baca gambar yang disimpan sebagai isian dibetulkan
+        const edits = { lines: {}, added: [], summary: {}, header: [...(invoice.edits?.header ?? [])] };
+        invoice.lines.forEach((l, i) => {
+          const key = `line${i + 1}`;
+          const change = {};
+          if (d[`${key}.name`].trim().toUpperCase() !== l.name) change.name = d[`${key}.name`];
+          for (const f of ["qty", "price", "total"]) if (amounts[`${key}.${f}`] !== l[f]) change[f] = amounts[`${key}.${f}`];
+          if (Object.keys(change).length) edits.lines[i + 1] = change;
+        });
+        for (let j = 0; j < addedCount; j++) {
+          const key = `added${j}`;
+          if (!(`${key}.name` in d)) continue;
+          const a = { name: d[`${key}.name`].trim(), qty: amounts[`${key}.qty`], price: amounts[`${key}.price`], total: amounts[`${key}.total`] };
+          if (a.name || a.qty != null || a.price != null || a.total != null) edits.added.push(a);
+        }
+        for (const k of ["subTotal", "dpp", "ppn", "total"]) {
+          const v = amounts[`summary.${k}`];
+          if (v !== invoice.summary[k]) edits.summary[k] = v;
+        }
+
+        // Kop invoice: diganti langsung (nomor dipakai sebagai kunci kartu, Riwayat, dan nama baris XML)
+        const date = d.date || null;
+        const buyerName = d.buyerName.trim().toUpperCase();
+        for (const [k, v] of [["number", number], ["date", date], ["buyerName", buyerName]]) {
+          if (v !== invoice[k] && !edits.header.includes(k)) edits.header.push(k);
+        }
+        if (number !== invoice.number) {
+          state.open[`card:${number}`] = state.open[`card:${invoice.number}`];
+        }
+        Object.assign(invoice, { number, date, buyerName });
+        // No Faktur dan tanggal sudah dicocokkan sendiri dengan gambar: peringatan beda pembacaan tidak perlu lagi
+        invoice.warnings = invoice.warnings.filter((w) => !/^(No Faktur|Tgl Faktur)/.test(w));
+        invoice.edits = edits;
+        state.open[`card:${number}`] = true;
+        close();
+        render();
+        toast(`Isian ${number} disimpan.`);
+      },
+    },
+    h(
+      "div",
+      { class: "edit-head" },
+      field("No Faktur", input("number", invoice.number, { inputmode: "numeric", required: true })),
+      field("Tgl Faktur", input("date", invoice.date, { type: "date" })),
+      field("Pelanggan", input("buyerName", invoice.buyerName)),
+    ),
+    lines,
+    h("button", {
+      type: "button",
+      class: "secondary small",
+      onclick: () => {
+        lines.append(lineFields(`added${addedCount}`, {}, `+${addedCount + 1}`));
+        addedCount++;
+      },
+    }, "Tambah baris"),
+    h(
+      "div",
+      { class: "edit-summary" },
+      field("Sub Total", num("summary.subTotal", shown.summary.subTotal, "Sub Total")),
+      field("DPP", num("summary.dpp", shown.summary.dpp, "DPP")),
+      field("PPN", num("summary.ppn", shown.summary.ppn, "PPN")),
+      field("Grand Total", num("summary.total", shown.summary.total, "Grand Total")),
+    ),
+    h("p", { class: "error", hidden: true }),
+    h("div", { class: "row" }, h("button", { type: "submit" }, "Simpan"), h("button", { type: "button", class: "secondary", onclick: close }, "Batal")),
+  );
+  const dialog = h(
+    "div",
+    { class: "dialog", role: "dialog", "aria-modal": "true", "aria-label": `Betulkan invoice ${invoice.number}`, onclick: (e) => e.target === dialog && close() },
+    h(
+      "div",
+      { class: "dialog-box edit-box" },
+      h(
+        "header",
+        {},
+        h("div", {}, h("strong", {}, `Betulkan ${invoice.number}`), h("small", {}, "Samakan dengan gambar invoice. Yang diubah ditandai \"dibetulkan\".")),
+        invoice.source && h("button", { type: "button", class: "secondary small", onclick: () => openImageView(invoice, state.fakturs[state.invoices.indexOf(invoice)]) }, "Lihat gambar"),
+        h("button", { type: "button", class: "icon", "aria-label": "Tutup", onclick: close }, "✕"),
+      ),
+      form,
+    ),
+  );
+  document.body.append(dialog);
 }
 
 // ---------- pencarian kode barang ----------
