@@ -33,11 +33,20 @@ export function parseTanggal(text) {
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-/** Nama barang hasil OCR: huruf besar, "¥"/"×" (salah baca X) jadi X, garis tabel dan spasi ganda dibuang. */
+/**
+ * Nama barang hasil OCR: huruf besar; salah baca yang sering muncul dibetulkan ("¥"/"×" → X, "{"/"}" → kurung,
+ * "°" dan tanda kutip miring → ", "!" → I); garis tabel dan spasi ganda dibuang.
+ */
 export const cleanName = (text) =>
   String(text ?? "")
     .toUpperCase()
     .replace(/[¥×]/g, "X")
+    .replace(/\{/g, "(")
+    .replace(/\}/g, ")")
+    .replace(/\(\(+/g, "(")
+    .replace(/\)\)+/g, ")")
+    .replace(/[°”“″]/g, '"')
+    .replace(/!/g, "I")
     .replace(/[|]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -79,12 +88,14 @@ const id = (n) => n.toLocaleString("id-ID");
 export function buildInvoice({ header, rows, summary, marks = [] }) {
   const errors = []; // angka ringkasan yang tidak cocok satu sama lain: faktur ditahan
   const lines = [];
+  const allMarks = [...marks];
   for (const r of rows) {
     const name = cleanName(r.name);
     const values = { qty: parseRupiah(r.qty), price: parseRupiah(r.price), total: parseRupiah(r.total) };
     const no = Number.parseInt(String(r.no ?? "").replace(/\D/g, ""), 10);
     if (!name && Object.values(values).every((v) => v == null) && !Number.isFinite(no)) continue;
     lines.push(withIssues({ no: Number.isFinite(no) ? no : lines.length + 1, code: "", name, ...values, unit: "PCS", disc: "" }));
+    if (r.box) allMarks.push({ kind: "line", label: String(lines.length), ...r.box }); // nomor tanda = urutan baris
   }
   const s = Object.fromEntries(["subTotal", "dpp", "ppn", "total"].map((k) => [k, parseRupiah(summary?.[k])]));
   if (s.subTotal == null || s.ppn == null || s.total == null) errors.push("Sub Total, PPN, atau Grand Total tidak terbaca");
@@ -103,7 +114,7 @@ export function buildInvoice({ header, rows, summary, marks = [] }) {
     warnings: [],
     errors,
     notes: [],
-    marks,
+    marks: allMarks,
   };
 }
 
@@ -149,4 +160,27 @@ export function dedupeByNumber(invoices) {
     }
   }
   return { kept, duplicates };
+}
+
+/**
+ * No Faktur dan Tgl Faktur dari dua pembacaan: `own` dari pengenal angka (number 8 angka, date 8 angka ddmmyyyy)
+ * dan `tess` dari Tesseract (parseHeader). Pengenal angka lebih dipercaya; kalau Tesseract membaca lain, diberi
+ * peringatan supaya dicocokkan dengan gambar.
+ */
+export function chooseHeader(own, tess) {
+  const warnings = [];
+  const ownNumber = /^\d{8}$/.test(own.number ?? "") ? own.number : "";
+  const d = own.date ?? "";
+  const ownDate = /^\d{8}$/.test(d) ? parseTanggal(`${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}`) : null;
+  // Beda 1–2 angka: biasanya Tesseract tertukar 9/3; beda lebih banyak: pembacaan sendiri ikut membaca label
+  const differ = (a, b) => [...a].filter((ch, i) => ch !== b[i]).length + Math.abs(a.length - b.length);
+  const trustOwn = ownNumber && (!tess.number || differ(ownNumber, tess.number) <= 2);
+  const number = (trustOwn ? ownNumber : tess.number || ownNumber) || "";
+  const other = number === ownNumber ? tess.number : ownNumber;
+  const date = ownDate ?? tess.date ?? null;
+  if (!number) warnings.push("No Faktur tidak terbaca");
+  else if (other && other !== number) warnings.push(`No Faktur terbaca ${number} (pembacaan lain: ${other}), cocokkan dengan gambar`);
+  if (!date) warnings.push("Tgl Faktur tidak terbaca");
+  else if (ownDate && tess.date && tess.date !== ownDate) warnings.push(`Tgl Faktur terbaca ${ownDate.split("-").reverse().join("/")} (pembacaan lain: ${tess.date.split("-").reverse().join("/")}), cocokkan dengan gambar`);
+  return { number, date, warnings };
 }

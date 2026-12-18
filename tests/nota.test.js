@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeFaktur } from "../src/calc.js";
-import { applyEdits, buildInvoice, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal } from "../src/nota.js";
+import { applyEdits, buildInvoice, chooseHeader, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal } from "../src/nota.js";
 import { DEFAULT_UNITS } from "../src/satuan.js";
 
 const NPWP = "1".repeat(16);
@@ -30,6 +30,12 @@ test("cleanName membetulkan salah baca huruf X dan merapikan spasi", () => {
   assert.equal(cleanName("HL HITAM 20 ¥ 40 KF ¥ 1,6 MM PUTIH"), "HL HITAM 20 X 40 KF X 1,6 MM PUTIH");
   assert.equal(cleanName("  strip 5 × 19 x 5,7  mtr merah "), "STRIP 5 X 19 X 5,7 MTR MERAH");
   assert.equal(cleanName("| SIKU 40 X 40 |"), "SIKU 40 X 40");
+  assert.equal(cleanName("SIKU 30 FULL COKLAT (6,5KG}"), "SIKU 30 FULL COKLAT (6,5KG)");
+  assert.equal(cleanName("UNP 100 X 6 MTR (48KG)} TBL"), "UNP 100 X 6 MTR (48KG) TBL");
+  assert.equal(cleanName("SIKU 50 {(45X45X8KG) MERAH"), "SIKU 50 (45X45X8KG) MERAH");
+  assert.equal(cleanName("PIPA HITAM 1° SCH 40"), 'PIPA HITAM 1" SCH 40');
+  assert.equal(cleanName("BATOK BESI 4”"), 'BATOK BESI 4"');
+  assert.equal(cleanName("BEHEL 12 MM BAP SN!"), "BEHEL 12 MM BAP SNI");
 });
 
 test("parseHeader: pelanggan, alamat, nomor, dan tanggal faktur", () => {
@@ -132,4 +138,21 @@ test("Harga salah baca lebih besar tapi Jumlah benar tetap menahan faktur (tidak
 test("DPP di invoice yang tidak cocok menahan faktur", () => {
   const f = computeFaktur(buildInvoice({ header, rows, summary: { ...summary, dpp: "Rp 940.000" } }), master);
   assert.equal(f.ready, false);
+});
+
+test("chooseHeader: No Faktur dan tanggal dari pengenal angka, beda dengan Tesseract diberi peringatan", () => {
+  assert.deepEqual(chooseHeader({ number: "00017900", date: "14122026" }, { number: "00017300", date: "2026-12-14" }), {
+    number: "00017900",
+    date: "2026-12-14",
+    warnings: ["No Faktur terbaca 00017900 (pembacaan lain: 00017300), cocokkan dengan gambar"],
+  });
+  assert.deepEqual(chooseHeader({ number: "", date: "99999999" }, { number: "00004705", date: "2026-12-10" }), { number: "00004705", date: "2026-12-10", warnings: [] });
+  assert.deepEqual(chooseHeader({ number: "00004705", date: "10122026" }, { number: "", date: null }), { number: "00004705", date: "2026-12-10", warnings: [] });
+  assert.deepEqual(chooseHeader({ number: "", date: "" }, { number: "", date: null }).warnings, ["No Faktur tidak terbaca", "Tgl Faktur tidak terbaca"]);
+  // Pembacaan sendiri yang beda jauh (huruf label ikut terbaca) kalah dari Tesseract
+  assert.deepEqual(chooseHeader({ number: "42327696", date: "" }, { number: "00017698", date: "2026-12-10" }), {
+    number: "00017698",
+    date: "2026-12-10",
+    warnings: ["No Faktur terbaca 00017698 (pembacaan lain: 42327696), cocokkan dengan gambar"],
+  });
 });

@@ -1,5 +1,6 @@
 // Mengolah gambar invoice (skala abu-abu) dan mencari garis tabelnya, tanpa library: dipakai di browser dan di tes Node.
-// Gray = { width, height, data: Uint8Array } dengan 0 = hitam, 255 = putih.
+// Gray = { width, height, data: Uint8Array, green?: Uint8Array } dengan 0 = hitam, 255 = putih; green = 1 untuk piksel
+// kotak seleksi Excel (dianggap putih saat membaca teks, dianggap garis saat mencari tabel).
 
 const DARK = 150; // piksel lebih gelap dari ini dianggap tinta/garis
 
@@ -7,12 +8,16 @@ const DARK = 150; // piksel lebih gelap dari ini dianggap tinta/garis
 const COLUMN_SHARES = [43, 224, 34, 81, 113];
 const COLUMN_KEYS = ["no", "name", "qty", "price", "total"];
 
+/** Skala abu-abu. Piksel hijau (kotak sel terpilih di Excel yang ikut ter-screenshot) dijadikan putih: invoice tidak berwarna. */
 export function toGray(rgba, width, height) {
   const data = new Uint8Array(width * height);
+  const green = new Uint8Array(width * height);
   for (let i = 0; i < data.length; i++) {
-    data[i] = Math.round(0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]);
+    const [r, g, b] = [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]];
+    green[i] = g - r > 12 && g - b > 8 ? 1 : 0;
+    data[i] = green[i] ? 255 : Math.round(0.299 * r + 0.587 * g + 0.114 * b);
   }
-  return { width, height, data };
+  return { width, height, data, green };
 }
 
 /** Potong kotak [x0, x1) × [y0, y1), diberi tepi putih selebar `pad` piksel. */
@@ -75,8 +80,8 @@ function longestRun(img, fixed, horizontal, from = 0, to = horizontal ? img.widt
   let run = 0;
   let best = 0;
   for (let i = from; i < to; i++) {
-    const v = horizontal ? img.data[fixed * img.width + i] : img.data[i * img.width + fixed];
-    if (v < DARK) best = Math.max(best, ++run);
+    const at = horizontal ? fixed * img.width + i : i * img.width + fixed;
+    if (img.data[at] < DARK || img.green?.[at]) best = Math.max(best, ++run);
     else run = 0;
   }
   return best;

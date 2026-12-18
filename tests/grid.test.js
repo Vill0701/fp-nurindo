@@ -42,10 +42,23 @@ test("tableLayout: tabel satu baris di gambar yang tepi kirinya terpotong", () =
   assert.deepEqual(layout.columns.total, [379, 469]);
 });
 
+test("toGray: hijau kotak seleksi Excel dianggap putih", () => {
+  const g = toGray(new Uint8ClampedArray([33, 115, 70, 255, 16, 124, 16, 255, 60, 60, 60, 255]), 3, 1);
+  assert.deepEqual([...g.data], [255, 255, 60]);
+  assert.deepEqual([...g.green], [1, 1, 0], "dicatat supaya garis tabel yang tertimpa kotak hijau tetap ditemukan");
+});
+
+test("findGrid: garis tegak yang tertimpa kotak hijau tetap ditemukan", () => {
+  const img = synthetic({ width: 500, height: 300, hlines: [70, 145, 159, 173, 187, 290], vlines: [2, 45, 269, 303, 384, 497], tableTop: 145, tableBottom: 187 });
+  img.green = new Uint8Array(img.width * img.height);
+  for (let y = 159; y < 173; y++) for (const x of [269, 303]) [img.data[y * 500 + x], img.green[y * 500 + x]] = [255, 1];
+  assert.deepEqual(findGrid(img).vlines, [2, 45, 269, 303, 384, 497]);
+});
+
 test("toGray, crop, scale, dan toPgm", () => {
-  const rgba = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255]);
+  const rgba = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255]);
   const g = toGray(rgba, 2, 2);
-  assert.deepEqual([...g.data], [255, 0, 76, 150]);
+  assert.deepEqual([...g.data], [255, 0, 76, 29]);
   const c = crop(g, { x0: 1, y0: 0, x1: 2, y1: 2 }, 1);
   assert.equal(c.width, 3);
   assert.equal(c.height, 4);
@@ -56,7 +69,7 @@ test("toGray, crop, scale, dan toPgm", () => {
   assert.equal(s.height, 6);
   const pgm = toPgm(g);
   assert.equal(new TextDecoder().decode(pgm.subarray(0, 11)), "P5\n2 2\n255\n");
-  assert.deepEqual([...pgm.subarray(11)], [255, 0, 76, 150]);
+  assert.deepEqual([...pgm.subarray(11)], [255, 0, 76, 29]);
 });
 
 const dir = new URL("../contoh/", import.meta.url);
