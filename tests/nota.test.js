@@ -167,3 +167,11 @@ test("applyEdits: ringkasan yang dibetulkan dicek ulang", () => {
   assert.deepEqual(applyEdits(bad, { summary: { total: 1044000 } }).errors, []);
   assert.match(applyEdits(bad, { summary: { total: 1044000, dpp: 940000 } }).errors[0], /DPP di invoice/);
 });
+
+test("computeFaktur: invoice tanpa No Faktur ditahan", () => {
+  const invoice = buildInvoice({ header: { ...header, number: "" }, rows, summary });
+  for (const l of invoice.lines) l.unit = "PCS";
+  const f = computeFaktur(invoice, master);
+  assert.equal(f.ready, false);
+  assert.ok(f.checks.some((c) => c.level === "error" && /No Faktur/.test(c.message)));
+});

@@ -184,7 +184,9 @@ export function computeFaktur(invoice, master, settings = {}) {
   const lineLabel = (l) => `Baris ${l.no}${l.name ? ` "${l.name}"` : ""}`;
   const tolerance = Math.max(1, Math.ceil(kept.length / 2)) * 100; // sen
 
-  for (const w of invoice.warnings) check("warn", w);
+  // Nomor invoice jadi Referensi faktur di Coretax: tanpa nomor, faktur tidak bisa dicocokkan
+  if (!String(invoice.number ?? "").trim()) check("error", "No Faktur tidak terbaca: isi lewat Betulkan", { header: "number" });
+  for (const w of invoice.warnings) if (invoice.number || !/^No Faktur tidak terbaca/.test(w)) check("warn", w);
   for (const e of invoice.errors ?? []) check("error", e, { summary: "ppn" });
   for (const note of invoice.notes ?? []) check("info", note);
   for (const l of all) if (removed.has(l.pos)) check("info", `${lineLabel(l)} dihapus dari faktur atas pilihanmu`);
