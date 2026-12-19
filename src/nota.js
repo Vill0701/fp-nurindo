@@ -123,6 +123,21 @@ function summaryErrors(s) {
   return errors;
 }
 
+/**
+ * Kemungkinan angka yang salah baca kalau Qty × Harga ≠ Jumlah: Harga = Jumlah ÷ Qty, Jumlah = Qty × Harga,
+ * Qty = Jumlah ÷ Harga (pembagian hanya kalau hasilnya bilangan bulat). Hanya saran; dipakai lewat pilihan pengguna.
+ */
+export function suggestFixes({ qty, price, total }) {
+  if (![qty, price, total].every((v) => typeof v === "number" && Number.isFinite(v)) || qty * price === total) return [];
+  const whole = (v) => Number.isInteger(v) && v > 0;
+  const out = [];
+  if (qty > 0 && whole(total / qty)) out.push({ field: "price", value: total / qty });
+  if (qty * price > 0) out.push({ field: "total", value: qty * price });
+  if (price > 0 && whole(total / price)) out.push({ field: "qty", value: total / price });
+  const now = { qty, price, total };
+  return out.filter((s) => s.value !== now[s.field]);
+}
+
 /** Baris faktur dengan urutan kunci tetap dan catatan masalahnya dihitung ulang. */
 function withIssues(l) {
   const issues = [];

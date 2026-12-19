@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeFaktur } from "../src/calc.js";
-import { applyEdits, buildInvoice, chooseHeader, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal } from "../src/nota.js";
+import { applyEdits, buildInvoice, chooseHeader, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal, suggestFixes } from "../src/nota.js";
 import { DEFAULT_UNITS } from "../src/satuan.js";
 
 const NPWP = "1".repeat(16);
@@ -174,4 +174,28 @@ test("computeFaktur: invoice tanpa No Faktur ditahan", () => {
   const f = computeFaktur(invoice, master);
   assert.equal(f.ready, false);
   assert.ok(f.checks.some((c) => c.level === "error" && /No Faktur/.test(c.message)));
+});
+
+test("suggestFixes memberi kemungkinan angka yang salah baca", () => {
+  // Harga salah baca 152.000 (seharusnya 125.000): 4 × 125.000 = 500.000
+  assert.deepEqual(suggestFixes({ qty: 4, price: 152000, total: 500000 }), [
+    { field: "price", value: 125000 },
+    { field: "total", value: 608000 },
+  ]); // 500000 / 152000 bukan bulat → tidak ada saran qty
+  // Qty salah baca 8 (seharusnya 3)
+  assert.deepEqual(suggestFixes({ qty: 8, price: 25000, total: 75000 }), [
+    { field: "price", value: 9375 },
+    { field: "total", value: 200000 },
+    { field: "qty", value: 3 },
+  ]);
+  // Jumlah/qty tidak bulat → tanpa saran harga
+  assert.deepEqual(suggestFixes({ qty: 3, price: 10000, total: 31000 }), [{ field: "total", value: 30000 }]);
+});
+
+test("suggestFixes kosong kalau cocok, ada yang tidak terbaca, atau nol", () => {
+  assert.deepEqual(suggestFixes({ qty: 2, price: 5000, total: 10000 }), []);
+  assert.deepEqual(suggestFixes({ qty: null, price: 5000, total: 10000 }), []);
+  assert.deepEqual(suggestFixes({ qty: 2, price: null, total: 10000 }), []);
+  assert.deepEqual(suggestFixes({ qty: 0, price: 5000, total: 10000 }), [{ field: "qty", value: 2 }]);
+  assert.deepEqual(suggestFixes({ qty: 2, price: 0, total: 10000 }), [{ field: "price", value: 5000 }]);
 });
