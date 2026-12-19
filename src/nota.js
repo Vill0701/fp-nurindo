@@ -138,6 +138,25 @@ export function suggestFixes({ qty, price, total }) {
   return out.filter((s) => s.value !== now[s.field]);
 }
 
+/**
+ * Isian dibetulkan baru setelah saran `field = value` dipakai di baris ke-`pos` (mulai 1). Baris asli disimpan di
+ * `edits.lines` (hanya yang berbeda dari hasil baca, isian lain di baris itu tetap); baris tambahan di `edits.added`.
+ */
+export function withSuggestion(invoice, edits, pos, field, value) {
+  const next = { lines: {}, added: [], summary: {}, header: [], ...edits };
+  const extra = pos - invoice.lines.length - 1;
+  if (extra >= 0) {
+    next.added = (next.added ?? []).map((a, j) => (j === extra ? { ...a, [field]: value } : a));
+    return next;
+  }
+  next.lines = { ...next.lines };
+  const change = { ...next.lines[pos], [field]: value };
+  if (value === invoice.lines[pos - 1]?.[field]) delete change[field];
+  if (Object.keys(change).length) next.lines[pos] = change;
+  else delete next.lines[pos];
+  return next;
+}
+
 /** Baris faktur dengan urutan kunci tetap dan catatan masalahnya dihitung ulang. */
 function withIssues(l) {
   const issues = [];

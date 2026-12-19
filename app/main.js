@@ -5,7 +5,7 @@ import { computeFaktur, customerKey, suggestCustomers } from "../src/calc.js";
 import { compareCoretax, readCoretaxFakturs } from "../src/coretax-pdf.js";
 import { rowsFromText } from "../src/csv.js";
 import * as M from "../src/master.js";
-import { applyEdits, dedupeByNumber, parseRupiah, suggestFixes } from "../src/nota.js";
+import { applyEdits, dedupeByNumber, parseRupiah, suggestFixes, withSuggestion } from "../src/nota.js";
 import { extractPages } from "../src/pdf-text.js";
 import { readInvoiceImage } from "../src/read-image.js";
 import { normalizeUnit, TRX_CODES, UNIT_NAMES } from "../src/satuan.js";
@@ -791,15 +791,10 @@ function suggestBlock(invoice, pos) {
 
 /** Simpan saran sebagai isian dibetulkan di baris `pos`, sama seperti lewat Betulkan; isian lain di baris itu tetap. */
 function applySuggestion(invoice, pos, field, value) {
-  const edits = (invoice.edits = { lines: {}, added: [], summary: {}, header: [], ...invoice.edits });
-  edits.lines = { ...edits.lines };
-  const change = { ...edits.lines[pos], [field]: value };
-  if (value === invoice.lines[pos - 1]?.[field]) delete change[field]; // sama dengan hasil baca: bukan isian dibetulkan
-  if (Object.keys(change).length) edits.lines[pos] = change;
-  else delete edits.lines[pos];
+  invoice.edits = withSuggestion(invoice, invoice.edits, pos, field, value);
   state.open[`card:${invoice.number}`] = true;
   render();
-  toast(`Baris ${pos}: ${FIELD_LABEL[field]} diganti ${amountText(value)}.`);
+  toast(`Baris ${pos > invoice.lines.length ? `+${pos - invoice.lines.length}` : pos}: ${FIELD_LABEL[field]} diganti ${amountText(value)}.`);
 }
 
 /** Hapus satu baris barang (urutan `pos`) dari faktur, mis. catatan yang terbaca sebagai barang; bisa dikembalikan. */

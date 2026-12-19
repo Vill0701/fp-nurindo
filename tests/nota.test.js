@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeFaktur } from "../src/calc.js";
-import { applyEdits, buildInvoice, chooseHeader, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal, suggestFixes } from "../src/nota.js";
+import { applyEdits, buildInvoice, chooseHeader, cleanName, dedupeByNumber, parseHeader, parseRupiah, parseTanggal, suggestFixes, withSuggestion } from "../src/nota.js";
 import { DEFAULT_UNITS } from "../src/satuan.js";
 
 const NPWP = "1".repeat(16);
@@ -198,4 +198,21 @@ test("suggestFixes kosong kalau cocok, ada yang tidak terbaca, atau nol", () => 
   assert.deepEqual(suggestFixes({ qty: 2, price: null, total: 10000 }), []);
   assert.deepEqual(suggestFixes({ qty: 0, price: 5000, total: 10000 }), [{ field: "qty", value: 2 }]);
   assert.deepEqual(suggestFixes({ qty: 2, price: 0, total: 10000 }), [{ field: "price", value: 5000 }]);
+});
+
+test("withSuggestion menyimpan saran sebagai isian dibetulkan, juga untuk baris tambahan", () => {
+  const invoice = { lines: [{ name: "A", qty: 4, price: 152000, total: 500000 }, { name: "B", qty: 1, price: 5000, total: 5000 }] };
+  // Baris asli: isian lain di baris itu tetap ada
+  const e1 = withSuggestion(invoice, { lines: { 1: { name: "A BARU" } } }, 1, "price", 125000);
+  assert.deepEqual(e1.lines[1], { name: "A BARU", price: 125000 });
+  assert.equal(applyEdits(invoice, e1).lines[0].price, 125000);
+  // Sama dengan hasil baca: bukan isian dibetulkan
+  assert.deepEqual(withSuggestion(invoice, { lines: { 1: { price: 1 } } }, 1, "price", 152000).lines, {});
+  // Baris tambahan (+1 = pos 3): disimpan di added, bukan di lines
+  const e2 = withSuggestion(invoice, { added: [{ name: "C", qty: 2, price: 5000, total: 12000 }] }, 3, "price", 6000);
+  assert.deepEqual(e2.lines, {});
+  assert.equal(e2.added[0].price, 6000);
+  const line = applyEdits(invoice, e2).lines[2];
+  assert.equal(line.price, 6000);
+  assert.deepEqual(line.issues, []);
 });
