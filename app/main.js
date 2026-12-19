@@ -964,6 +964,7 @@ function lineRow(invoice, f, line) {
   return h(
     "div",
     { class: `line${complete ? "" : " missing"}${bad ? " bad" : ""}` },
+    line.pos != null && lineCrop(invoice, line.pos),
     h(
       "div",
       { class: "line-name" },
@@ -1077,6 +1078,27 @@ function isBad(m, flags) {
   return flags[m.kind]?.includes(m.key) ?? false;
 }
 
+/** Potongan gambar invoice untuk baris barang ke-`pos` (kotak yang ditandai saat membaca); null kalau tidak ada. */
+function lineCrop(invoice, pos) {
+  const m = invoice.source && (invoice.marks ?? []).find((x) => x.kind === "line" && x.label === String(pos));
+  if (!m) return null;
+  const { width: W, height: H } = invoice.source;
+  const pad = 2; // piksel gambar, sama dengan tanda di Lihat gambar
+  const x = Math.max(0, m.x0 - pad);
+  const y = Math.max(0, m.top - pad);
+  const w = Math.min(W, m.x1 + pad) - x;
+  const ht = Math.min(H, m.bottom + pad) - y;
+  if (!(w > 0 && ht > 0)) return null;
+  const el = h("div", { class: "line-crop", role: "img", "aria-label": `Baris ${pos} di gambar invoice` });
+  Object.assign(el.style, {
+    backgroundImage: `url("${invoice.source.url}")`,
+    backgroundSize: `${(W / w) * 100}% auto`,
+    backgroundPosition: `${W === w ? 0 : (x / (W - w)) * 100}% ${H === ht ? 0 : (y / (H - ht)) * 100}%`,
+    aspectRatio: `${w} / ${ht}`,
+  });
+  return el;
+}
+
 /** Tanda di atas gambar, dalam persen ukuran gambar supaya ikut membesar saat diperbesar. */
 function markEl(m, size) {
   const pad = 2; // piksel gambar
@@ -1179,7 +1201,7 @@ function openEditForm(invoice) {
     );
   const lines = h("div", { class: "edit-lines" },
     h("div", { class: "edit-line head" }, h("span", {}, "No"), h("span", {}, "Nama Barang"), h("span", {}, "Qty"), h("span", {}, "Harga"), h("span", {}, "Jumlah")),
-    invoice.lines.map((l, i) => lineFields(`line${i + 1}`, shown.lines[i], String(i + 1))),
+    invoice.lines.map((l, i) => [lineCrop(invoice, i + 1), lineFields(`line${i + 1}`, shown.lines[i], String(i + 1))]),
     (invoice.edits?.added ?? []).map((a, j) => lineFields(`added${j}`, a, `+${j + 1}`)),
   );
   let addedCount = invoice.edits?.added?.length ?? 0;

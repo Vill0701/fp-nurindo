@@ -456,6 +456,8 @@ body.dragging::after {
 .edit-lines { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
 .edit-line { display: grid; grid-template-columns: 2.4em minmax(12em, 1fr) 5em 8em 9em; gap: 4px; align-items: center; min-width: 560px; }
 .edit-line.head { font-size: 0.8em; color: var(--muted); }
+.line-crop { width: 100%; background-repeat: no-repeat; border: 1px solid var(--line); border-radius: 4px; background-color: #fff; margin: 0 0 6px; }
+.edit-lines .line-crop { min-width: 560px; margin-top: 6px; }
 .edit-line input { min-width: 0; width: 100%; }
 .edit-form input.num { text-align: right; font-variant-numeric: tabular-nums; }
 .edit-form > button.small { align-self: flex-start; }
