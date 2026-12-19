@@ -5,7 +5,7 @@ import { computeFaktur, customerKey, suggestCustomers } from "../src/calc.js";
 import { compareCoretax, readCoretaxFakturs } from "../src/coretax-pdf.js";
 import { rowsFromText } from "../src/csv.js";
 import * as M from "../src/master.js";
-import { applyEdits, dedupeByNumber, parseRupiah } from "../src/nota.js";
+import { applyEdits, dedupeByNumber, parseRupiah, suggestFixes } from "../src/nota.js";
 import { extractPages } from "../src/pdf-text.js";
 import { readInvoiceImage } from "../src/read-image.js";
 import { normalizeUnit, TRX_CODES, UNIT_NAMES } from "../src/satuan.js";
@@ -769,6 +769,39 @@ function invoiceCard(invoice, f) {
   );
 }
 
+const FIELD_LABEL = { price: "Harga", total: "Jumlah", qty: "Qty" };
+
+/** Saran angka untuk baris yang Qty × Harga ≠ Jumlah; dipakai hanya kalau pengguna menekan tombolnya. */
+function suggestBlock(invoice, pos) {
+  const l = applyEdits(invoice, invoice.edits).lines[pos - 1];
+  const fixes = l ? suggestFixes(l) : [];
+  if (!fixes.length) return null;
+  return h(
+    "div",
+    { class: "line-suggest" },
+    h("span", {}, "Mungkin:"),
+    fixes.map((s) => h("button", {
+      type: "button",
+      class: "secondary small",
+      title: "Cocokkan dulu dengan gambar",
+      onclick: () => applySuggestion(invoice, pos, s.field, s.value),
+    }, `${FIELD_LABEL[s.field]} = ${amountText(s.value)} · Pakai`)),
+  );
+}
+
+/** Simpan saran sebagai isian dibetulkan di baris `pos`, sama seperti lewat Betulkan; isian lain di baris itu tetap. */
+function applySuggestion(invoice, pos, field, value) {
+  const edits = (invoice.edits = { lines: {}, added: [], summary: {}, header: [], ...invoice.edits });
+  edits.lines = { ...edits.lines };
+  const change = { ...edits.lines[pos], [field]: value };
+  if (value === invoice.lines[pos - 1]?.[field]) delete change[field]; // sama dengan hasil baca: bukan isian dibetulkan
+  if (Object.keys(change).length) edits.lines[pos] = change;
+  else delete edits.lines[pos];
+  state.open[`card:${invoice.number}`] = true;
+  render();
+  toast(`Baris ${pos}: ${FIELD_LABEL[field]} diganti ${amountText(value)}.`);
+}
+
 /** Hapus satu baris barang (urutan `pos`) dari faktur, mis. catatan yang terbaca sebagai barang; bisa dikembalikan. */
 function removeLine(invoice, pos) {
   invoice.removed = [...new Set([...(invoice.removed ?? []), pos])].sort((a, b) => a - b);
@@ -945,6 +978,7 @@ function lineRow(invoice, f, line) {
       }, line.incomplete ? "Hapus baris ini" : "Hapus"),
     ),
     line.issues.length > 0 && h("p", { class: "line-issue" }, line.issues.join("; "), line.incomplete ? ". Kalau ini bukan barang, hapus baris ini." : ""),
+    line.pos != null && suggestBlock(invoice, line.pos),
     // Baris yang tidak bisa dipakai belum bisa dihitung atau diberi kode; pilihannya hanya dihapus.
     !line.incomplete && h(
       "div",

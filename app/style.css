@@ -172,6 +172,7 @@ summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 .line-remove { flex: none; align-self: flex-start; }
 button.link.line-remove { padding: 2px 0; color: var(--muted); font-weight: 400; font-size: 0.85rem; }
 .line-issue { color: var(--error); font-size: 0.88rem; margin: 2px 0 4px calc(1.6em + 8px); }
+.line-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.88rem; margin: 0 0 6px calc(1.6em + 8px); }
 .removed-lines { border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 6px; color: var(--muted); font-size: 0.9rem; }
 .removed-lines > strong { display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .removed-lines > div { display: flex; gap: 8px; align-items: baseline; }
