@@ -1210,6 +1210,16 @@ function openEditForm(invoice) {
     "form",
     {
       class: "edit-form",
+      // Enter pindah ke kotak berikutnya (supaya tidak tersimpan sebelum selesai); Ctrl+Enter menyimpan
+      onkeydown: (e) => {
+        if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) return form.requestSubmit();
+        const inputs = [...form.querySelectorAll("input")].filter((x) => !x.disabled && !x.hidden && x.type !== "hidden");
+        const next = inputs[inputs.indexOf(e.target) + 1] ?? form.querySelector('button[type="submit"]');
+        next.focus();
+        if (next.select) next.select();
+      },
       onsubmit: (e) => {
         e.preventDefault();
         const d = formData(form);
@@ -1296,7 +1306,7 @@ function openEditForm(invoice) {
       h(
         "header",
         {},
-        h("div", {}, h("strong", {}, `Betulkan ${invoice.number}`), h("small", {}, "Samakan dengan gambar invoice. Yang diubah ditandai \"dibetulkan\".")),
+        h("div", {}, h("strong", {}, `Betulkan ${invoice.number}`), h("small", {}, "Samakan dengan gambar invoice. Enter pindah ke kotak berikutnya, Ctrl+Enter menyimpan. Yang diubah ditandai \"dibetulkan\".")),
         invoice.source && h("button", { type: "button", class: "secondary small", onclick: () => openImageView(invoice, state.fakturs[state.invoices.indexOf(invoice)]) }, "Lihat gambar"),
         h("button", { type: "button", class: "icon", "aria-label": "Tutup", onclick: close }, "✕"),
       ),
